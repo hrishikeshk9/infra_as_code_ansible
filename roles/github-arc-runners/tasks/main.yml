@@ -1,0 +1,90 @@
+---
+# Role: github-arc-runners
+# Deploys GitHub Actions Runner Scale Set with MinIO integration
+# Runners store artifacts on MinIO and ship logs to Loki via Promtail
+
+- name: Check ARC credentials
+  ansible.builtin.set_fact:
+    arc_credentials_available: >-
+      {{ (github_arc.github_config_url | default('') | length > 0) and
+         (github_arc.github_pat | default('') | length > 0) }}
+
+- name: Skip runner deployment if credentials missing
+  ansible.builtin.debug:
+    msg: "Skipping ARC runner deployment — credentials not set"
+  when: not arc_credentials_available
+
+# --- Create secrets for runner pods ---
+
+- name: Create GitHub PAT secret for runner authentication
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: github-arc-secret
+        namespace: "{{ github_arc.runner_namespace }}"
+      type: Opaque
+      stringData:
+        github_token: "{{ github_arc.github_pat }}"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  when: arc_credentials_available
+
+- name: Create MinIO credentials secret for runner pods
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: minio-credentials
+        namespace: "{{ github_arc.runner_namespace }}"
+      type: Opaque
+      stringData:
+        MINIO_ENDPOINT: "{{ minio.service_url }}"
+        MINIO_ACCESS_KEY: "{{ minio.root_user }}"
+        MINIO_SECRET_KEY: "{{ minio.root_password }}"
+        MINIO_BUCKET_ARTIFACTS: artifacts
+        MINIO_BUCKET_CACHE: runner-cache
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  when: arc_credentials_available and components.minio.enabled
+
+# --- Deploy Runner Scale Set ---
+
+- name: Deploy ARC Runner Scale Set via Helm
+  ansible.builtin.command: >
+    helm upgrade --install arc-runner-set
+    oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set
+    --namespace {{ github_arc.runner_namespace }}
+    --set githubConfigUrl={{ github_arc.github_config_url }}
+    --set githubConfigSecret.github_token={{ github_arc.github_pat }}
+    --set minRunners={{ github_arc.min_runners }}
+    --set maxRunners={{ github_arc.max_runners }}
+    --set template.spec.containers[0].name=runner
+    --set template.spec.containers[0].image={{ github_arc.runner_image }}
+    --set template.spec.containers[0].envFrom[0].secretRef.name=minio-credentials
+    --wait
+    --timeout 10m
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: runner_install
+  retries: 3
+  delay: 10
+  until: runner_install.rc == 0
+  when: arc_credentials_available
+
+- name: Verify runner scale set is registered
+  ansible.builtin.command: >
+    kubectl get pods -n {{ github_arc.runner_namespace }} -l app=arc-runner-set
+    -o jsonpath='{.items[*].status.phase}'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: runner_pods
+  retries: 12
+  delay: 10
+  changed_when: false
+  failed_when: false
+  when: arc_credentials_available

@@ -1,0 +1,94 @@
+---
+# Role: minio
+# Deploys MinIO object storage (standalone or distributed mode)
+
+- name: Add MinIO Helm repository
+  ansible.builtin.command: helm repo add minio https://charts.min.io/
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: repo_add
+  retries: 3
+  delay: 5
+  until: repo_add.rc == 0
+  changed_when: "'has been added' in repo_add.stdout"
+
+- name: Update Helm repositories
+  ansible.builtin.command: helm repo update
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  changed_when: false
+
+- name: Build MinIO bucket list for Helm
+  ansible.builtin.set_fact:
+    minio_bucket_args: >-
+      {% for bucket in minio.buckets %}
+      --set buckets[{{ loop.index0 }}].name={{ bucket.name }}
+      --set buckets[{{ loop.index0 }}].policy={{ bucket.policy }}
+      --set buckets[{{ loop.index0 }}].purge=false
+      {% endfor %}
+
+- name: Deploy MinIO (standalone)
+  ansible.builtin.command: >
+    helm upgrade --install minio minio/minio
+    --namespace minio
+    --set mode=standalone
+    --set replicas=1
+    --set persistence.size={{ minio.storage_size }}
+    --set rootUser={{ minio.root_user }}
+    --set rootPassword={{ minio.root_password }}
+    {{ minio_bucket_args }}
+    --wait
+    --timeout 10m
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: minio_install
+  retries: 3
+  delay: 10
+  until: minio_install.rc == 0
+  when: minio.mode == 'standalone'
+
+- name: Deploy MinIO (distributed)
+  ansible.builtin.command: >
+    helm upgrade --install minio minio/minio
+    --namespace minio
+    --set mode=distributed
+    --set replicas={{ minio.replicas }}
+    --set persistence.size={{ minio.storage_size }}
+    --set rootUser={{ minio.root_user }}
+    --set rootPassword={{ minio.root_password }}
+    {{ minio_bucket_args }}
+    --wait
+    --timeout 10m
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: minio_install_dist
+  retries: 3
+  delay: 10
+  until: minio_install_dist.rc == 0
+  when: minio.mode == 'distributed'
+
+- name: Wait for MinIO to be ready (standalone)
+  ansible.builtin.command: >
+    kubectl get deployment minio -n minio
+    -o jsonpath='{.status.readyReplicas}'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: minio_ready
+  retries: 24
+  delay: 5
+  until: (minio_ready.stdout | default('0') | int) >= 1
+  changed_when: false
+  when: minio.mode == 'standalone'
+
+- name: Wait for MinIO to be ready (distributed)
+  ansible.builtin.command: >
+    kubectl get statefulset minio -n minio
+    -o jsonpath='{.status.readyReplicas}'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: minio_ready_dist
+  retries: 24
+  delay: 5
+  until: (minio_ready_dist.stdout | default('0') | int) >= 1
+  changed_when: false
+  when: minio.mode == 'distributed'

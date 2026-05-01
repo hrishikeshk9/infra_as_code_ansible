@@ -1,0 +1,173 @@
+---
+# =============================================================================
+# GitHub Actions — K3s IaC Deployment Pipeline
+# Triggers on push to main, runs on self-hosted ARC runners
+# Artifacts stored in MinIO, logs shipped to Loki via Promtail
+# =============================================================================
+
+name: K3s Infrastructure Deployment
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'configs/**'
+      - 'playbooks/**'
+      - 'roles/**'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        type: choice
+        options:
+          - local-testing
+          - lab-testing
+          - production
+      action:
+        description: 'Action to perform'
+        required: true
+        type: choice
+        options:
+          - deploy
+          - teardown
+
+env:
+  ANSIBLE_FORCE_COLOR: "1"
+
+jobs:
+  lint:
+    name: Lint Ansible Playbooks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ansible-lint
+        run: pip install ansible-lint
+
+      - name: Run ansible-lint
+        run: ansible-lint playbooks/ roles/
+
+  deploy:
+    name: Deploy Infrastructure
+    needs: lint
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'deploy'
+    runs-on: [self-hosted, k3s-runner]
+    environment: ${{ github.event.inputs.environment }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Source environment config
+        run: |
+          source deployments/${{ github.event.inputs.environment }}/env.config
+          echo "DEPLOY_ENV=${{ github.event.inputs.environment }}" >> "$GITHUB_ENV"
+
+      - name: Install Ansible collections
+        run: ansible-galaxy collection install -r requirements.yml --force
+
+      - name: Run deployment
+        env:
+          GITHUB_CONFIG_URL: ${{ secrets.ARC_GITHUB_CONFIG_URL }}
+          GITHUB_PAT: ${{ secrets.ARC_GITHUB_PAT }}
+          MINIO_ROOT_USER: ${{ secrets.MINIO_ROOT_USER }}
+          MINIO_ROOT_PASSWORD: ${{ secrets.MINIO_ROOT_PASSWORD }}
+        run: |
+          ansible-playbook playbooks/main.yml \
+            -i inventories/${{ github.event.inputs.environment }}/hosts.yml \
+            --extra-vars "@configs/${{ github.event.inputs.environment }}.yaml" \
+            -v
+
+      - name: Upload deployment logs to MinIO
+        if: always()
+        env:
+          MINIO_ENDPOINT: ${{ secrets.MINIO_ENDPOINT }}
+          MINIO_ACCESS_KEY: ${{ secrets.MINIO_ROOT_USER }}
+          MINIO_SECRET_KEY: ${{ secrets.MINIO_ROOT_PASSWORD }}
+        run: |
+          # Install MinIO client
+          curl -sSL https://dl.min.io/client/mc/release/linux-amd64/mc -o /usr/local/bin/mc
+          chmod +x /usr/local/bin/mc
+          mc alias set minio http://$MINIO_ENDPOINT $MINIO_ACCESS_KEY $MINIO_SECRET_KEY
+          # Upload logs as artifacts
+          TIMESTAMP=$(date +%Y%m%d-%H%M%S)
+          mc cp --recursive /tmp/ansible-*.log \
+            minio/artifacts/deployments/${{ github.event.inputs.environment }}/$TIMESTAMP/ || true
+
+  teardown:
+    name: Teardown Infrastructure
+    needs: lint
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'teardown'
+    runs-on: [self-hosted, k3s-runner]
+    environment: ${{ github.event.inputs.environment }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Source environment config
+        run: source deployments/${{ github.event.inputs.environment }}/env.config
+
+      - name: Install Ansible collections
+        run: ansible-galaxy collection install -r requirements.yml --force
+
+      - name: Run teardown
+        run: |
+          ansible-playbook playbooks/teardown.yml \
+            -i inventories/${{ github.event.inputs.environment }}/hosts.yml \
+            --extra-vars "@configs/${{ github.event.inputs.environment }}.yaml" \
+            -v
+
+  validate:
+    name: Validate Cluster
+    needs: deploy
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'deploy'
+    runs-on: [self-hosted, k3s-runner]
+
+    steps:
+      - name: Check cluster health
+        run: |
+          export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+          kubectl cluster-info
+          kubectl get nodes -o wide
+          kubectl get pods --all-namespaces
+
+      - name: Verify core components
+        run: |
+          export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+          echo "--- MetalLB ---"
+          kubectl get pods -n metallb-system
+          echo "--- Ingress ---"
+          kubectl get pods -n ingress-nginx
+          echo "--- Cert-Manager ---"
+          kubectl get pods -n cert-manager
+          echo "--- MinIO ---"
+          kubectl get pods -n minio
+          echo "--- Monitoring ---"
+          kubectl get pods -n monitoring
+          echo "--- ARC ---"
+          kubectl get pods -n arc-systems || true
+          kubectl get pods -n arc-runners || true
+
+      - name: Upload validation report to MinIO
+        if: always()
+        env:
+          MINIO_ENDPOINT: ${{ secrets.MINIO_ENDPOINT }}
+          MINIO_ACCESS_KEY: ${{ secrets.MINIO_ROOT_USER }}
+          MINIO_SECRET_KEY: ${{ secrets.MINIO_ROOT_PASSWORD }}
+        run: |
+          export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+          TIMESTAMP=$(date +%Y%m%d-%H%M%S)
+          REPORT="/tmp/validation-$TIMESTAMP.txt"
+          {
+            echo "=== Cluster Validation Report ==="
+            echo "Date: $(date)"
+            echo "Environment: ${{ github.event.inputs.environment }}"
+            echo ""
+            kubectl get nodes -o wide
+            echo ""
+            kubectl get pods --all-namespaces
+          } > "$REPORT"
+          mc alias set minio http://$MINIO_ENDPOINT $MINIO_ACCESS_KEY $MINIO_SECRET_KEY
+          mc cp "$REPORT" minio/artifacts/validations/ || true

@@ -1,0 +1,71 @@
+---
+# Role: cert-manager
+# Deploys Cert-Manager for TLS certificate management
+
+- name: Add Jetstack Helm repository
+  ansible.builtin.command: helm repo add jetstack https://charts.jetstack.io
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: repo_add
+  retries: 3
+  delay: 5
+  until: repo_add.rc == 0
+  changed_when: "'has been added' in repo_add.stdout"
+
+- name: Update Helm repositories
+  ansible.builtin.command: helm repo update
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  changed_when: false
+
+- name: Deploy Cert-Manager
+  ansible.builtin.command: >
+    helm upgrade --install cert-manager jetstack/cert-manager
+    --namespace cert-manager
+    --set installCRDs=true
+    --set replicaCount={{ cert_manager.replicas }}
+    --set global.leaderElection.namespace={{ cert_manager.leader_election_namespace }}
+    --wait
+    --timeout 10m
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: cert_manager_install
+  retries: 3
+  delay: 10
+  until: cert_manager_install.rc == 0
+
+- name: Wait for Cert-Manager to be ready
+  ansible.builtin.command: >
+    kubectl get deployment cert-manager -n cert-manager
+    -o jsonpath='{.status.readyReplicas}'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: cert_manager_ready
+  retries: 18
+  delay: 10
+  until: (cert_manager_ready.stdout | default('0') | int) >= 1
+  changed_when: false
+
+- name: Wait for Cert-Manager CRDs to be available
+  ansible.builtin.command: >
+    kubectl get crd certificates.cert-manager.io
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: crd_check
+  retries: 12
+  delay: 5
+  until: crd_check.rc == 0
+  changed_when: false
+
+- name: Create self-signed ClusterIssuer
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: cert-manager.io/v1
+      kind: ClusterIssuer
+      metadata:
+        name: selfsigned-issuer
+      spec:
+        selfSigned: {}
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"

@@ -1,0 +1,179 @@
+---
+# Role: backup
+# Sets up backup infrastructure (local or NFS) with CronJobs for MinIO + Loki
+
+# ===== Backup Storage Setup =====
+
+- name: Create backup directory (local)
+  ansible.builtin.file:
+    path: "{{ backup.local_path }}"
+    state: directory
+    mode: "0755"
+  when: backup.type == 'local'
+
+- name: Create NFS PersistentVolume (production)
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: PersistentVolume
+      metadata:
+        name: backup-nfs-pv
+      spec:
+        capacity:
+          storage: 100Gi
+        accessModes:
+          - ReadWriteMany
+        nfs:
+          server: "{{ backup.nfs_server }}"
+          path: "{{ backup.nfs_path }}"
+        persistentVolumeReclaimPolicy: Retain
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  when: backup.type == 'nfs'
+
+- name: Create NFS PersistentVolumeClaim
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: backup-nfs-pvc
+        namespace: backup
+      spec:
+        accessModes:
+          - ReadWriteMany
+        resources:
+          requests:
+            storage: 100Gi
+        volumeName: backup-nfs-pv
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  when: backup.type == 'nfs'
+
+# ===== MinIO Backup CronJob =====
+
+- name: Create MinIO backup CronJob
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: batch/v1
+      kind: CronJob
+      metadata:
+        name: minio-backup
+        namespace: backup
+      spec:
+        schedule: "{{ backup.schedule }}"
+        concurrencyPolicy: Forbid
+        jobTemplate:
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: minio-backup
+                    image: minio/mc:latest
+                    command:
+                      - /bin/sh
+                      - -c
+                      - |
+                        mc alias set source http://{{ minio.service_url }} {{ minio.root_user }} {{ minio.root_password }}
+                        {% for bucket in minio.buckets %}
+                        mc mirror --newer-than 24h source/{{ bucket.name }} /backup/minio/{{ bucket.name }}
+                        {% endfor %}
+                        echo "MinIO backup completed at $(date)"
+                    volumeMounts:
+                      - name: backup-storage
+                        mountPath: /backup
+                restartPolicy: OnFailure
+                volumes:
+                  - name: backup-storage
+                    "{{ 'persistentVolumeClaim' if backup.type == 'nfs' else 'hostPath' }}":
+                      "{{ 'claimName' if backup.type == 'nfs' else 'path' }}": "{{ 'backup-nfs-pvc' if backup.type == 'nfs' else backup.local_path }}"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  when: components.minio.enabled
+
+# ===== Loki Log Backup CronJob =====
+
+- name: Create Loki log backup CronJob
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: batch/v1
+      kind: CronJob
+      metadata:
+        name: loki-log-backup
+        namespace: backup
+      spec:
+        schedule: "{{ backup.schedule }}"
+        concurrencyPolicy: Forbid
+        jobTemplate:
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: loki-backup
+                    image: alpine:3.19
+                    command:
+                      - /bin/sh
+                      - -c
+                      - |
+                        apk add --no-cache rsync
+                        rsync -av /loki-data/ /backup/loki/
+                        echo "Loki log backup completed at $(date)"
+                    volumeMounts:
+                      - name: loki-data
+                        mountPath: /loki-data
+                        readOnly: true
+                      - name: backup-storage
+                        mountPath: /backup
+                restartPolicy: OnFailure
+                volumes:
+                  - name: loki-data
+                    persistentVolumeClaim:
+                      claimName: storage-loki-0
+                  - name: backup-storage
+                    "{{ 'persistentVolumeClaim' if backup.type == 'nfs' else 'hostPath' }}":
+                      "{{ 'claimName' if backup.type == 'nfs' else 'path' }}": "{{ 'backup-nfs-pvc' if backup.type == 'nfs' else backup.local_path }}"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  when: components.loki.enabled
+
+# ===== Backup Cleanup CronJob =====
+
+- name: Create backup retention cleanup CronJob
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: batch/v1
+      kind: CronJob
+      metadata:
+        name: backup-cleanup
+        namespace: backup
+      spec:
+        schedule: "0 3 * * 0"
+        concurrencyPolicy: Forbid
+        jobTemplate:
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: cleanup
+                    image: alpine:3.19
+                    command:
+                      - /bin/sh
+                      - -c
+                      - |
+                        find /backup -type f -mtime +{{ backup.retention_days }} -delete
+                        echo "Cleanup completed at $(date) — removed files older than {{ backup.retention_days }} days"
+                    volumeMounts:
+                      - name: backup-storage
+                        mountPath: /backup
+                restartPolicy: OnFailure
+                volumes:
+                  - name: backup-storage
+                    "{{ 'persistentVolumeClaim' if backup.type == 'nfs' else 'hostPath' }}":
+                      "{{ 'claimName' if backup.type == 'nfs' else 'path' }}": "{{ 'backup-nfs-pvc' if backup.type == 'nfs' else backup.local_path }}"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"

@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>K3s Infrastructure Dashboard</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0d1117; color: #c9d1d9; }
+    .header { background: #161b22; padding: 1rem 2rem; border-bottom: 1px solid #30363d; display: flex; justify-content: space-between; align-items: center; }
+    .header h1 { font-size: 1.4rem; color: #58a6ff; }
+    .container { max-width: 1200px; margin: 2rem auto; padding: 0 1rem; }
+    .status-bar { display: flex; gap: 1rem; margin-bottom: 2rem; flex-wrap: wrap; }
+    .status-card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 1rem 1.5rem; flex: 1; min-width: 200px; }
+    .status-card h3 { font-size: 0.85rem; color: #8b949e; margin-bottom: 0.5rem; text-transform: uppercase; }
+    .status-card .value { font-size: 1.5rem; font-weight: 600; }
+    .healthy { color: #3fb950; }
+    .unhealthy { color: #f85149; }
+    .section { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .section h2 { font-size: 1.1rem; margin-bottom: 1rem; color: #58a6ff; }
+    .btn { padding: 0.5rem 1rem; border: 1px solid #30363d; border-radius: 6px; background: #21262d; color: #c9d1d9; cursor: pointer; font-size: 0.85rem; }
+    .btn:hover { background: #30363d; }
+    .btn-primary { background: #238636; border-color: #2ea043; color: #fff; }
+    .btn-primary:hover { background: #2ea043; }
+    .btn-danger { background: #da3633; border-color: #f85149; color: #fff; }
+    .btn-danger:hover { background: #f85149; }
+    .actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 1rem; }
+    select { padding: 0.5rem; border: 1px solid #30363d; border-radius: 6px; background: #0d1117; color: #c9d1d9; }
+    pre { background: #0d1117; border: 1px solid #30363d; border-radius: 6px; padding: 1rem; overflow-x: auto; font-size: 0.8rem; max-height: 400px; overflow-y: auto; margin-top: 1rem; }
+    .components-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 1rem; }
+    .component { background: #0d1117; border: 1px solid #30363d; border-radius: 6px; padding: 1rem; }
+    .component h4 { font-size: 0.9rem; margin-bottom: 0.5rem; }
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+    .dot.green { background: #3fb950; }
+    .dot.red { background: #f85149; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>K3s Infrastructure Dashboard</h1>
+    <button class="btn" onclick="refreshStatus()">Refresh Status</button>
+  </div>
+
+  <div class="container">
+    <div class="status-bar">
+      <div class="status-card">
+        <h3>Cluster</h3>
+        <div id="cluster-status" class="value">Loading...</div>
+      </div>
+      <div class="status-card">
+        <h3>Nodes</h3>
+        <div id="node-count" class="value">-</div>
+      </div>
+      <div class="status-card">
+        <h3>Components</h3>
+        <div id="component-count" class="value">-</div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Component Health</h2>
+      <div id="components-grid" class="components-grid"></div>
+    </div>
+
+    <div class="section">
+      <h2>Deployment Actions</h2>
+      <div>
+        <label>Environment: </label>
+        <select id="env-select">
+          <option value="local-testing">local-testing</option>
+          <option value="lab-testing">lab-testing</option>
+          <option value="production">production</option>
+        </select>
+      </div>
+      <div class="actions">
+        <button class="btn btn-primary" onclick="runScript('install.sh')">Deploy Cluster</button>
+        <button class="btn btn-danger" onclick="if(confirm('Tear down the cluster?')) runScript('teardown.sh')">Teardown</button>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Console Output</h2>
+      <pre id="console-output">No output yet. Run an action or refresh status.</pre>
+    </div>
+  </div>
+
+  <script>
+    const API = '/api';
+    const consoleEl = document.getElementById('console-output');
+
+    async function refreshStatus() {
+      try {
+        const res = await fetch(`${API}/status`);
+        const data = await res.json();
+
+        document.getElementById('cluster-status').innerHTML =
+          data.cluster_reachable
+            ? '<span class="healthy">Healthy</span>'
+            : '<span class="unhealthy">Unreachable</span>';
+
+        const nodeLines = data.nodes.split('\n').filter(Boolean);
+        document.getElementById('node-count').textContent = nodeLines.length;
+
+        const grid = document.getElementById('components-grid');
+        grid.innerHTML = '';
+        let healthyCount = 0;
+        let totalCount = 0;
+        for (const [ns, info] of Object.entries(data.components)) {
+          totalCount++;
+          if (info.healthy) healthyCount++;
+          const div = document.createElement('div');
+          div.className = 'component';
+          div.innerHTML = `
+            <h4><span class="dot ${info.healthy ? 'green' : 'red'}"></span>${ns}</h4>
+            <pre>${info.pods || 'No pods'}</pre>
+          `;
+          grid.appendChild(div);
+        }
+        document.getElementById('component-count').textContent = `${healthyCount}/${totalCount}`;
+        consoleEl.textContent = data.pod_summary || 'No pods found';
+      } catch (err) {
+        consoleEl.textContent = 'Error fetching status: ' + err.message;
+      }
+    }
+
+    async function runScript(script) {
+      const env = document.getElementById('env-select').value;
+      consoleEl.textContent = `Starting ${script} for ${env}...`;
+      try {
+        const res = await fetch(`${API}/run`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ script, environment: env }),
+        });
+        const data = await res.json();
+        if (data.error) {
+          consoleEl.textContent = 'Error: ' + data.error;
+          return;
+        }
+        consoleEl.textContent = data.message + '\nLog: ' + data.logfile + '\nPolling logs...';
+        pollLogs(data.logfile);
+      } catch (err) {
+        consoleEl.textContent = 'Error: ' + err.message;
+      }
+    }
+
+    async function pollLogs(logfile) {
+      const poll = setInterval(async () => {
+        try {
+          const res = await fetch(`${API}/logs/${logfile}`);
+          if (res.ok) {
+            consoleEl.textContent = await res.text();
+            consoleEl.scrollTop = consoleEl.scrollHeight;
+          }
+        } catch { /* ignore */ }
+      }, 2000);
+      setTimeout(() => clearInterval(poll), 600000);
+    }
+
+    refreshStatus();
+  </script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: k3s-overview-dashboard
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "true"
+data:
+  k3s-overview.json: |
+    {{ lookup('file', 'dashboards/k3s-overview.json') | indent(4) }}

@@ -1,0 +1,46 @@
+---
+# Role: ingress-nginx
+# Deploys NGINX Ingress Controller via Helm
+
+- name: Add ingress-nginx Helm repository
+  ansible.builtin.command: helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: repo_add
+  retries: 3
+  delay: 5
+  until: repo_add.rc == 0
+  changed_when: "'has been added' in repo_add.stdout"
+
+- name: Update Helm repositories
+  ansible.builtin.command: helm repo update
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  changed_when: false
+
+- name: Deploy NGINX Ingress Controller
+  ansible.builtin.command: >
+    helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx
+    --namespace ingress-nginx
+    --set controller.replicaCount={{ ingress_nginx.replicas }}
+    --set controller.service.type={{ ingress_nginx.service_type }}
+    --wait
+    --timeout 10m
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: nginx_install
+  retries: 3
+  delay: 10
+  until: nginx_install.rc == 0
+
+- name: Wait for NGINX Ingress controller to be ready
+  ansible.builtin.command: >
+    kubectl get deployment ingress-nginx-controller -n ingress-nginx
+    -o jsonpath='{.status.readyReplicas}'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: nginx_ready
+  retries: 18
+  delay: 10
+  until: (nginx_ready.stdout | default('0') | int) >= 1
+  changed_when: false

@@ -1,0 +1,26 @@
+---
+# =============================================================================
+# Teardown Playbook — Remove K3s Cluster
+# =============================================================================
+# Usage:
+#   ansible-playbook playbooks/teardown.yml \
+#     -i inventories/<env>/hosts.yml \
+#     --extra-vars "@configs/<env>.yaml"
+# =============================================================================
+
+- name: "Teardown K3s Cluster"
+  hosts: all
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Confirm teardown
+      ansible.builtin.debug:
+        msg: |
+          ========================================
+          TEARING DOWN — {{ environment_name }}
+          Backup namespace will be PRESERVED
+          ========================================
+
+    - name: Include k3s-teardown role
+      ansible.builtin.include_role:
+        name: k3s-teardown

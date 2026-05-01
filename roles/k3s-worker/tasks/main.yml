@@ -1,0 +1,38 @@
+---
+# Role: k3s-worker
+# Joins worker nodes to the K3s cluster
+
+- name: Display worker join parameters
+  ansible.builtin.debug:
+    msg: |
+      Joining worker node to cluster
+      Worker: {{ inventory_hostname }}
+      Master: {{ master_node.ip }}
+
+- name: Install K3s agent
+  ansible.builtin.shell: |
+    curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="{{ k3s_version }}" \
+      K3S_URL="https://{{ master_node.ip }}:6443" \
+      K3S_TOKEN="{{ hostvars[groups['masters'][0]]['k3s_token'] }}" \
+      sh -s - agent
+  args:
+    creates: /usr/local/bin/k3s-agent
+  register: k3s_agent_install
+  retries: 3
+  delay: 10
+  until: k3s_agent_install.rc == 0
+
+- name: Enable and start K3s agent service
+  ansible.builtin.systemd:
+    name: k3s-agent
+    state: started
+    enabled: true
+    daemon_reload: true
+
+- name: Verify agent is running
+  ansible.builtin.command: systemctl is-active k3s-agent
+  register: agent_status
+  retries: 6
+  delay: 10
+  until: agent_status.rc == 0
+  changed_when: false

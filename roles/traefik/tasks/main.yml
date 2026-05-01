@@ -1,0 +1,48 @@
+---
+# Role: traefik
+# Deploys Traefik Ingress Controller via Helm (optional, mutually exclusive with NGINX)
+
+- name: Add Traefik Helm repository
+  ansible.builtin.command: helm repo add traefik https://traefik.github.io/charts
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: repo_add
+  retries: 3
+  delay: 5
+  until: repo_add.rc == 0
+  changed_when: "'has been added' in repo_add.stdout"
+
+- name: Update Helm repositories
+  ansible.builtin.command: helm repo update
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  changed_when: false
+
+- name: Deploy Traefik Ingress Controller
+  ansible.builtin.command: >
+    helm upgrade --install traefik traefik/traefik
+    --namespace ingress-nginx
+    --set service.type=LoadBalancer
+    --set dashboard.enabled=true
+    --set ports.web.exposedPort=80
+    --set ports.websecure.exposedPort=443
+    --wait
+    --timeout 10m
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: traefik_install
+  retries: 3
+  delay: 10
+  until: traefik_install.rc == 0
+
+- name: Wait for Traefik to be ready
+  ansible.builtin.command: >
+    kubectl get deployment traefik -n ingress-nginx
+    -o jsonpath='{.status.readyReplicas}'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: traefik_ready
+  retries: 18
+  delay: 10
+  until: (traefik_ready.stdout | default('0') | int) >= 1
+  changed_when: false

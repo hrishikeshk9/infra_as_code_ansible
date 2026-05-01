@@ -1,0 +1,50 @@
+---
+# Role: github-arc-controller
+# Deploys GitHub Actions Runner Controller (ARC) from GitHub OCI registry
+
+- name: Check if GITHUB_CONFIG_URL is set
+  ansible.builtin.set_fact:
+    arc_credentials_available: >-
+      {{ (github_arc.github_config_url | default('') | length > 0) and
+         (github_arc.github_pat | default('') | length > 0) }}
+
+- name: Skip ARC deployment if credentials missing
+  ansible.builtin.debug:
+    msg: "Skipping ARC deployment — GITHUB_CONFIG_URL or GITHUB_PAT not set"
+  when: not arc_credentials_available
+
+- name: Authenticate to ghcr.io for OCI chart access
+  ansible.builtin.command: >
+    helm registry login ghcr.io
+    --username x-access-token
+    --password {{ github_arc.github_pat }}
+  no_log: true
+  when: arc_credentials_available
+
+- name: Deploy ARC Controller via Helm
+  ansible.builtin.command: >
+    helm upgrade --install arc
+    oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller
+    --namespace {{ github_arc.controller_namespace }}
+    --wait
+    --timeout 10m
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: arc_controller_install
+  retries: 3
+  delay: 10
+  until: arc_controller_install.rc == 0
+  when: arc_credentials_available
+
+- name: Wait for ARC controller to be ready
+  ansible.builtin.command: >
+    kubectl get deployment arc-gha-rs-controller -n {{ github_arc.controller_namespace }}
+    -o jsonpath='{.status.readyReplicas}'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: arc_ready
+  retries: 18
+  delay: 10
+  until: (arc_ready.stdout | default('0') | int) >= 1
+  changed_when: false
+  when: arc_credentials_available

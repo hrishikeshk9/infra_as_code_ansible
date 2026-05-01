@@ -1,0 +1,159 @@
+---
+# =============================================================================
+# Main Playbook — K3s Infrastructure Deployment
+# =============================================================================
+# Usage:
+#   ansible-playbook playbooks/main.yml \
+#     -i inventories/<env>/hosts.yml \
+#     --extra-vars "@configs/<env>.yaml"
+# =============================================================================
+
+# --- Play 1: Install K3s Master ---
+- name: "Play 1 — Install K3s Master Node"
+  hosts: masters
+  become: true
+  gather_facts: true
+  tags: [k3s, master]
+  tasks:
+    - name: Display deployment parameters
+      ansible.builtin.debug:
+        msg: |
+          ========================================
+          K3s IaC Deployment — {{ environment_name }}
+          Master: {{ master_node.hostname }} ({{ master_node.ip }})
+          Workers: {{ worker_nodes | length }}
+          ========================================
+
+    - name: Include k3s-master role
+      ansible.builtin.include_role:
+        name: k3s-master
+
+# --- Play 2: Join Worker Nodes ---
+- name: "Play 2 — Join Worker Nodes"
+  hosts: workers
+  become: true
+  gather_facts: true
+  tags: [k3s, workers]
+  tasks:
+    - name: Include k3s-worker role
+      ansible.builtin.include_role:
+        name: k3s-worker
+      when: worker_nodes | length > 0
+
+# --- Play 3: Deploy Cluster Components ---
+- name: "Play 3 — Deploy Cluster Components"
+  hosts: masters
+  become: true
+  gather_facts: false
+  tags: [components]
+  tasks:
+
+    # --- Helm repo setup ---
+    - name: Add all required Helm repositories
+      ansible.builtin.command: "helm repo add {{ item.name }} {{ item.url }}"
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
+      loop:
+        - { name: ingress-nginx, url: "https://kubernetes.github.io/ingress-nginx" }
+        - { name: traefik, url: "https://traefik.github.io/charts" }
+        - { name: jetstack, url: "https://charts.jetstack.io" }
+        - { name: minio, url: "https://charts.min.io/" }
+        - { name: prometheus-community, url: "https://prometheus-community.github.io/helm-charts" }
+        - { name: grafana, url: "https://grafana.github.io/helm-charts" }
+      register: helm_repos
+      retries: 3
+      delay: 5
+      until: helm_repos.rc == 0
+      changed_when: "'has been added' in helm_repos.stdout"
+      failed_when: false
+
+    - name: Update Helm repositories
+      ansible.builtin.command: helm repo update
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
+      changed_when: false
+
+    # --- MetalLB ---
+    - name: Deploy MetalLB
+      ansible.builtin.include_role:
+        name: metallb
+      when: components.metallb.enabled
+      tags: [metallb]
+
+    # --- Ingress ---
+    - name: Deploy NGINX Ingress
+      ansible.builtin.include_role:
+        name: ingress-nginx
+      when: components.ingress_nginx.enabled
+      tags: [ingress]
+
+    - name: Deploy Traefik Ingress
+      ansible.builtin.include_role:
+        name: traefik
+      when: components.traefik.enabled
+      tags: [ingress]
+
+    # --- Cert-Manager ---
+    - name: Deploy Cert-Manager
+      ansible.builtin.include_role:
+        name: cert-manager
+      when: components.cert_manager.enabled
+      tags: [cert-manager]
+
+    # --- MinIO ---
+    - name: Deploy MinIO
+      ansible.builtin.include_role:
+        name: minio
+      when: components.minio.enabled
+      tags: [minio]
+
+    # --- Observability ---
+    - name: Deploy Prometheus
+      ansible.builtin.include_role:
+        name: prometheus
+      when: components.prometheus.enabled
+      tags: [monitoring, prometheus]
+
+    - name: Deploy Loki
+      ansible.builtin.include_role:
+        name: loki
+      when: components.loki.enabled
+      tags: [monitoring, loki]
+
+    - name: Deploy Grafana
+      ansible.builtin.include_role:
+        name: grafana
+      when: components.grafana.enabled
+      tags: [monitoring, grafana]
+
+    # --- GitHub ARC ---
+    - name: Deploy GitHub ARC Controller
+      ansible.builtin.include_role:
+        name: github-arc-controller
+      when: components.github_arc.enabled
+      tags: [arc]
+
+    - name: Deploy GitHub ARC Runners
+      ansible.builtin.include_role:
+        name: github-arc-runners
+      when: components.github_arc.enabled
+      tags: [arc]
+
+    # --- Backup ---
+    - name: Deploy Backup Infrastructure
+      ansible.builtin.include_role:
+        name: backup
+      when: components.backup.enabled
+      tags: [backup]
+
+    # --- Final status ---
+    - name: Deployment complete
+      ansible.builtin.debug:
+        msg: |
+          ========================================
+          Deployment Complete — {{ environment_name }}
+          ========================================
+          kubectl cluster-info
+          kubectl get nodes
+          kubectl get pods --all-namespaces
+          ========================================

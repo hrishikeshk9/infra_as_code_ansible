@@ -1,0 +1,62 @@
+---
+# Role: grafana
+# Deploys Grafana with pre-configured Prometheus and Loki datasources
+
+- name: Create Grafana datasource ConfigMap
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: grafana-datasources
+        namespace: monitoring
+        labels:
+          grafana_datasource: "true"
+      data:
+        datasources.yaml: |
+          apiVersion: 1
+          datasources:
+          {% for ds in grafana.datasources %}
+            - name: {{ ds.name }}
+              type: {{ ds.type }}
+              url: {{ ds.url }}
+              access: proxy
+              isDefault: {{ loop.first | lower }}
+          {% endfor %}
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+
+- name: Deploy Grafana via Helm
+  ansible.builtin.command: >
+    helm upgrade --install grafana grafana/grafana
+    --namespace monitoring
+    --set replicas={{ grafana.replicas }}
+    --set adminUser={{ grafana.admin_user }}
+    --set adminPassword={{ grafana.admin_password }}
+    --set sidecar.datasources.enabled=true
+    --set sidecar.datasources.label=grafana_datasource
+    --set sidecar.dashboards.enabled=true
+    --set sidecar.dashboards.label=grafana_dashboard
+    --set persistence.enabled=true
+    --set persistence.size=2Gi
+    --wait
+    --timeout 10m
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: grafana_install
+  retries: 3
+  delay: 10
+  until: grafana_install.rc == 0
+
+- name: Wait for Grafana to be ready
+  ansible.builtin.command: >
+    kubectl get deployment grafana -n monitoring
+    -o jsonpath='{.status.readyReplicas}'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: grafana_ready
+  retries: 18
+  delay: 10
+  until: (grafana_ready.stdout | default('0') | int) >= 1
+  changed_when: false

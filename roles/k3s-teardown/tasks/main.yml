@@ -1,0 +1,50 @@
+---
+# Role: k3s-teardown
+# Removes K3s cluster and all components (preserves backup namespace)
+
+- name: Get all Helm releases across namespaces
+  ansible.builtin.command: helm list --all-namespaces -q
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: helm_releases
+  changed_when: false
+  failed_when: false
+
+- name: Remove Helm releases
+  ansible.builtin.command: >
+    helm uninstall {{ item }}
+    --namespace {{ lookup('pipe', 'helm list --all-namespaces --filter ' + item + ' -o json | python3 -c "import sys,json; print(json.load(sys.stdin)[0][\"namespace\"])"') }}
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  loop: "{{ helm_releases.stdout_lines | default([]) }}"
+  failed_when: false
+
+- name: Get all namespaces
+  ansible.builtin.command: kubectl get namespaces -o jsonpath='{.items[*].metadata.name}'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: existing_namespaces
+  changed_when: false
+  failed_when: false
+
+- name: Delete namespaces (preserve backup and system namespaces)
+  kubernetes.core.k8s:
+    state: absent
+    kind: Namespace
+    name: "{{ item }}"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  loop: "{{ existing_namespaces.stdout.split() }}"
+  when:
+    - item not in ['default', 'kube-system', 'kube-public', 'kube-node-lease', 'backup']
+  failed_when: false
+
+- name: Uninstall K3s server
+  ansible.builtin.command: /usr/local/bin/k3s-uninstall.sh
+  failed_when: false
+  when: inventory_hostname in groups['masters']
+
+- name: Uninstall K3s agent
+  ansible.builtin.command: /usr/local/bin/k3s-agent-uninstall.sh
+  failed_when: false
+  when: inventory_hostname in groups.get('workers', [])

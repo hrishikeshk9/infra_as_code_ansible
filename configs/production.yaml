@@ -1,0 +1,140 @@
+---
+# =============================================================================
+# Production Environment Configuration
+# HA multi-node K3s deployment for production workloads
+# =============================================================================
+
+environment_name: production
+
+# --- K3s Cluster ---
+k3s_version: v1.29.2+k3s1
+k3s_channel: stable
+kubeconfig_path: /etc/rancher/k3s/k3s.yaml
+
+# --- Node Topology ---
+master_node:
+  hostname: "{{ lookup('env', 'PROD_MASTER_HOST') | default('k3s-prod-master', true) }}"
+  ip: "{{ lookup('env', 'PROD_MASTER_IP') | default('10.0.0.10', true) }}"
+  licensed: true
+
+worker_nodes:
+  - hostname: "{{ lookup('env', 'PROD_WORKER_1_HOST') | default('k3s-prod-worker-01', true) }}"
+    ip: "{{ lookup('env', 'PROD_WORKER_1_IP') | default('10.0.0.11', true) }}"
+    licensed: true
+  - hostname: "{{ lookup('env', 'PROD_WORKER_2_HOST') | default('k3s-prod-worker-02', true) }}"
+    ip: "{{ lookup('env', 'PROD_WORKER_2_IP') | default('10.0.0.12', true) }}"
+    licensed: true
+  - hostname: "{{ lookup('env', 'PROD_WORKER_3_HOST') | default('k3s-prod-worker-03', true) }}"
+    ip: "{{ lookup('env', 'PROD_WORKER_3_IP') | default('10.0.0.13', true) }}"
+    licensed: true
+  - hostname: "{{ lookup('env', 'PROD_WORKER_4_HOST') | default('k3s-prod-worker-04', true) }}"
+    ip: "{{ lookup('env', 'PROD_WORKER_4_IP') | default('10.0.0.14', true) }}"
+    licensed: true
+
+# --- Component Flags ---
+components:
+  metallb:
+    enabled: true
+  ingress_nginx:
+    enabled: true
+  traefik:
+    enabled: false
+  cert_manager:
+    enabled: true
+  minio:
+    enabled: true
+  prometheus:
+    enabled: true
+  loki:
+    enabled: true
+  grafana:
+    enabled: true
+  github_arc:
+    enabled: true
+  backup:
+    enabled: true
+
+# --- MetalLB ---
+metallb:
+  version: v0.13.12
+  ip_range: "10.0.0.50-10.0.0.100"
+
+# --- Ingress ---
+ingress_nginx:
+  replicas: 3
+  service_type: LoadBalancer
+
+# --- Cert-Manager ---
+cert_manager:
+  replicas: 2
+  leader_election_namespace: cert-manager
+
+# --- MinIO ---
+minio:
+  mode: distributed
+  replicas: 4
+  storage_size: 50Gi
+  root_user: "{{ lookup('env', 'MINIO_ROOT_USER') | default('minioadmin', true) }}"
+  root_password: "{{ lookup('env', 'MINIO_ROOT_PASSWORD') | default('minioadmin', true) }}"
+  buckets:
+    - name: artifacts
+      policy: none
+    - name: runner-cache
+      policy: none
+    - name: loki-chunks
+      policy: none
+  service_url: "minio.minio.svc.cluster.local:9000"
+
+# --- Observability ---
+prometheus:
+  replicas: 2
+  retention: 15d
+  storage_size: 50Gi
+
+loki:
+  replicas: 2
+  retention: 720h  # 30 days
+  storage_size: 50Gi
+
+grafana:
+  replicas: 2
+  admin_user: admin
+  admin_password: "{{ lookup('env', 'GRAFANA_ADMIN_PASSWORD') | default('admin', true) }}"
+  datasources:
+    - name: Prometheus
+      type: prometheus
+      url: http://prometheus-server.monitoring.svc.cluster.local
+    - name: Loki
+      type: loki
+      url: http://loki.monitoring.svc.cluster.local:3100
+
+# --- GitHub ARC ---
+github_arc:
+  controller_namespace: arc-systems
+  runner_namespace: arc-runners
+  github_config_url: "{{ lookup('env', 'GITHUB_CONFIG_URL') }}"
+  github_pat: "{{ lookup('env', 'GITHUB_PAT') }}"
+  min_runners: 2
+  max_runners: 10
+  runner_image: ghcr.io/actions/actions-runner:latest
+
+# --- Backup ---
+backup:
+  type: nfs
+  nfs_server: "{{ lookup('env', 'PROD_NFS_SERVER') | default('10.0.0.5', true) }}"
+  nfs_path: "{{ lookup('env', 'PROD_NFS_PATH') | default('/exports/k3s-backup', true) }}"
+  local_path: /backup/k3s-data
+  retention_days: 90
+  schedule: "0 */2 * * *"  # every 2 hours
+
+# --- Namespaces ---
+namespaces:
+  - kube-system
+  - metallb-system
+  - ingress-nginx
+  - cert-manager
+  - minio
+  - monitoring
+  - arc-systems
+  - arc-runners
+  - backup

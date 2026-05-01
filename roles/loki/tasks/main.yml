@@ -1,0 +1,63 @@
+---
+# Role: loki
+# Deploys Loki + Promtail for log aggregation
+# Loki stores logs that can be queried via Grafana and preserved via backups
+
+- name: Add Grafana Helm repository
+  ansible.builtin.command: helm repo add grafana https://grafana.github.io/helm-charts
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: repo_add
+  retries: 3
+  delay: 5
+  until: repo_add.rc == 0
+  changed_when: "'has been added' in repo_add.stdout"
+
+- name: Update Helm repositories
+  ansible.builtin.command: helm repo update
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  changed_when: false
+
+- name: Deploy Loki stack (Loki + Promtail)
+  ansible.builtin.command: >
+    helm upgrade --install loki grafana/loki-stack
+    --namespace monitoring
+    --set loki.persistence.enabled=true
+    --set loki.persistence.size={{ loki.storage_size }}
+    --set loki.config.table_manager.retention_deletes_enabled=true
+    --set loki.config.table_manager.retention_period={{ loki.retention }}
+    --set promtail.enabled=true
+    --set grafana.enabled=false
+    --wait
+    --timeout 10m
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: loki_install
+  retries: 3
+  delay: 10
+  until: loki_install.rc == 0
+
+- name: Wait for Loki to be ready
+  ansible.builtin.command: >
+    kubectl get statefulset loki -n monitoring
+    -o jsonpath='{.status.readyReplicas}'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: loki_ready
+  retries: 24
+  delay: 5
+  until: (loki_ready.stdout | default('0') | int) >= 1
+  changed_when: false
+
+- name: Verify Promtail DaemonSet is running
+  ansible.builtin.command: >
+    kubectl get daemonset loki-promtail -n monitoring
+    -o jsonpath='{.status.numberReady}'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: promtail_ready
+  retries: 12
+  delay: 10
+  until: (promtail_ready.stdout | default('0') | int) >= 1
+  changed_when: false

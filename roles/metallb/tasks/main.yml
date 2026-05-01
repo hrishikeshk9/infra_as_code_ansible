@@ -1,0 +1,55 @@
+---
+# Role: metallb
+# Deploys MetalLB load balancer and configures IP address pool
+
+- name: Apply MetalLB manifests
+  ansible.builtin.command: >
+    kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/{{ metallb.version }}/config/manifests/metallb-native.yaml
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: metallb_apply
+  retries: 3
+  delay: 10
+  until: metallb_apply.rc == 0
+
+- name: Wait for MetalLB controller to be ready
+  ansible.builtin.command: >
+    kubectl get deployment controller -n metallb-system
+    -o jsonpath='{.status.readyReplicas}'
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: metallb_ready
+  retries: 18
+  delay: 10
+  until: (metallb_ready.stdout | default('0') | int) >= 1
+  changed_when: false
+
+- name: Configure MetalLB IPAddressPool
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: metallb.io/v1beta1
+      kind: IPAddressPool
+      metadata:
+        name: default-pool
+        namespace: metallb-system
+      spec:
+        addresses:
+          - "{{ metallb.ip_range }}"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+
+- name: Configure MetalLB L2Advertisement
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: metallb.io/v1beta1
+      kind: L2Advertisement
+      metadata:
+        name: default-l2
+        namespace: metallb-system
+      spec:
+        ipAddressPools:
+          - default-pool
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"

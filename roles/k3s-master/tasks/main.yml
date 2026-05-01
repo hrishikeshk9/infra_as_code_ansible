@@ -1,0 +1,71 @@
+---
+# Role: k3s-master
+# Installs K3s server on the master node and verifies readiness
+
+- name: Display deployment parameters
+  ansible.builtin.debug:
+    msg: |
+      Deploying K3s master node
+      Environment: {{ environment_name }}
+      K3s version: {{ k3s_version }}
+      Master: {{ master_node.hostname }} ({{ master_node.ip }})
+
+- name: Install K3s server
+  ansible.builtin.shell: |
+    curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="{{ k3s_version }}" sh -s - server \
+      --cluster-init \
+      --write-kubeconfig-mode 644
+  args:
+    creates: /usr/local/bin/k3s
+  register: k3s_install
+  retries: 3
+  delay: 10
+  until: k3s_install.rc == 0
+
+- name: Enable and start K3s service
+  ansible.builtin.systemd:
+    name: k3s
+    state: started
+    enabled: true
+    daemon_reload: true
+
+- name: Wait for K3s to be ready
+  ansible.builtin.command: kubectl cluster-info
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: cluster_info
+  retries: 12
+  delay: 10
+  until: cluster_info.rc == 0
+  changed_when: false
+
+- name: Read K3s node token
+  ansible.builtin.slurp:
+    src: /var/lib/rancher/k3s/server/node-token
+  register: k3s_token_raw
+
+- name: Set K3s token fact
+  ansible.builtin.set_fact:
+    k3s_token: "{{ k3s_token_raw.content | b64decode | trim }}"
+
+- name: Verify kubeconfig exists
+  ansible.builtin.stat:
+    path: "{{ kubeconfig_path }}"
+  register: kubeconfig_stat
+
+- name: Fail if kubeconfig missing
+  ansible.builtin.fail:
+    msg: "kubeconfig not found at {{ kubeconfig_path }}"
+  when: not kubeconfig_stat.stat.exists
+
+- name: Create namespaces
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: "{{ item }}"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  loop: "{{ namespaces }}"

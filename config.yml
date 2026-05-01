@@ -1,0 +1,41 @@
+---
+# =============================================================================
+# config.yml — Global defaults for K3s IaC
+# Environment-specific values override these in configs/<env>.yaml
+# =============================================================================
+
+k3s_version: v1.29.2+k3s1
+k3s_channel: stable
+kubeconfig_path: /etc/rancher/k3s/k3s.yaml
+
+# Default component state (overridden per environment)
+components:
+  metallb:
+    enabled: true
+  ingress_nginx:
+    enabled: true
+  traefik:
+    enabled: false
+  cert_manager:
+    enabled: true
+  minio:
+    enabled: true
+  prometheus:
+    enabled: true
+  loki:
+    enabled: true
+  grafana:
+    enabled: true
+  github_arc:
+    enabled: false
+  backup:
+    enabled: false
+
+# Helm chart versions (pinned for reproducibility)
+helm_chart_versions:
+  cert_manager: v1.14.4
+  ingress_nginx: 4.10.0
+  minio: 5.1.0
+  prometheus: 25.11.0
+  loki_stack: 2.10.1
+  grafana: 7.3.3
